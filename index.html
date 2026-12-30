@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="3D model and simulation of one hexapod leg: coxa, femur and tibia with inverse kinematics."
+    />
+    <title>Hexapod Leg – 3D Simulation</title>
+  </head>
+  <body>
+    <div id="scene"></div>
+
+    <aside id="panel" data-mode="walk">
+      <h1>Hexapod leg</h1>
+      <p class="sub">One leg with 3 joints: coxa, femur and tibia. The foot follows a walking path.</p>
+
+      <div class="modes" role="group" aria-label="Mode">
+        <button id="mode-walk" class="active" type="button">Walk</button>
+        <button id="mode-manual" type="button">Manual pose</button>
+      </div>
+
+      <div class="walk-only">
+        <label>
+          Speed <output id="speed-out">1.0×</output>
+          <input id="speed" type="range" min="0.25" max="2" step="0.05" value="1" />
+        </label>
+        <label>
+          Step length <output id="stride-out">70 mm</output>
+          <input id="stride" type="range" min="30" max="100" step="1" value="70" />
+        </label>
+        <label>
+          Step height <output id="lift-out">35 mm</output>
+          <input id="lift" type="range" min="10" max="60" step="1" value="35" />
+        </label>
+      </div>
+
+      <div class="manual-only">
+        <label>
+          Foot forward <output id="foot-x-out">0 mm</output>
+          <input id="foot-x" type="range" min="-90" max="90" step="1" value="0" />
+        </label>
+        <label>
+          Foot side <output id="foot-y-out">155 mm</output>
+          <input id="foot-y" type="range" min="120" max="215" step="1" value="155" />
+        </label>
+        <label>
+          Foot height <output id="foot-z-out">-80 mm</output>
+          <input id="foot-z" type="range" min="-150" max="-40" step="1" value="-80" />
+        </label>
+      </div>
+
+      <div class="angles">
+        <div><span>Coxa turn</span><b id="ang-coxa">90°</b></div>
+        <div><span>Femur lift</span><b id="ang-femur">0°</b></div>
+        <div><span>Knee bend</span><b id="ang-knee">0°</b></div>
+      </div>
+
+      <p id="warning" hidden>Out of reach: the leg shows the nearest point it can reach.</p>
+      <p class="hint">Drag to turn the view. Scroll to zoom. Right-drag to move.</p>
+    </aside>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
