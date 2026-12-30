@@ -1,6 +1,8 @@
 import './style.css'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 
 // ---------------------------------------------------------------
 // Leg sizes (millimetres). X = forward, Y = side, Z = up.
@@ -12,7 +14,8 @@ const L3 = 130 // tibia
 const CYCLE = 2 // seconds for one full step at speed 1x
 const SWING = 0.4 // part of the cycle when the foot is in the air
 const FOOT_Y = 155 // side distance of the foot from the hip (mm)
-const GROUND_Z = -80 // foot height when it touches the ground (mm)
+const GROUND_Z = -80 // foot height when it touches the ground, in leg space (mm)
+const LEG_LIFT = -GROUND_Z // the body sits 80 mm above the ground
 const GRID = 50 // ground grid cell size (mm)
 
 // ---------------------------------------------------------------
@@ -22,29 +25,37 @@ const renderer = new THREE.WebGLRenderer({ antialias: true })
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
 renderer.setSize(window.innerWidth, window.innerHeight)
 renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.PCFSoftShadowMap
+renderer.shadowMap.type = THREE.PCFShadowMap
+renderer.toneMapping = THREE.ACESFilmicToneMapping
+renderer.toneMappingExposure = 0.92
 document.getElementById('scene').appendChild(renderer.domElement)
 
 const scene = new THREE.Scene()
 scene.background = new THREE.Color(0x0d1118)
-scene.fog = new THREE.Fog(0x0d1118, 1000, 2100)
+scene.fog = new THREE.Fog(0x0d1118, 1100, 2400)
 
-const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 1, 4000)
+// Studio-like reflections for the metal and carbon parts
+const pmrem = new THREE.PMREMGenerator(renderer)
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+scene.environmentIntensity = 0.7
+pmrem.dispose()
+
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 1, 4000)
 camera.up.set(0, 0, 1)
-camera.position.set(250, -270, 175)
+camera.position.set(240, -290, 215)
 
 const controls = new OrbitControls(camera, renderer.domElement)
-controls.target.set(0, 85, -35)
+controls.target.set(0, 80, 35)
 controls.enableDamping = true
 controls.dampingFactor = 0.08
 controls.minDistance = 120
 controls.maxDistance = 1500
-controls.maxPolarAngle = Math.PI * 0.495
+controls.maxPolarAngle = Math.PI * 0.492
 
-scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x1a2030, 1.7))
+scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x1a2030, 0.4))
 
-const sun = new THREE.DirectionalLight(0xffffff, 3)
-sun.position.set(250, -300, 520)
+const sun = new THREE.DirectionalLight(0xffffff, 2.2)
+sun.position.set(260, -320, 560)
 sun.castShadow = true
 sun.shadow.mapSize.set(2048, 2048)
 sun.shadow.camera.left = -460
@@ -52,8 +63,9 @@ sun.shadow.camera.right = 460
 sun.shadow.camera.top = 460
 sun.shadow.camera.bottom = -460
 sun.shadow.camera.near = 50
-sun.shadow.camera.far = 1600
-sun.shadow.bias = -0.0005
+sun.shadow.camera.far = 1700
+sun.shadow.bias = -0.0004
+sun.shadow.radius = 3
 scene.add(sun)
 
 // ---------------------------------------------------------------
@@ -72,79 +84,416 @@ grid.position.z = 0.2
 scene.add(grid)
 
 // ---------------------------------------------------------------
-// Leg model: coxa (turn) -> femur (lift) -> tibia (knee)
+// Materials
 // ---------------------------------------------------------------
-const matServo = new THREE.MeshStandardMaterial({ color: 0x252c3a, roughness: 0.45, metalness: 0.55 })
-const matCoxa = new THREE.MeshStandardMaterial({ color: 0x3f8fe6, roughness: 0.35, metalness: 0.35 })
-const matFemur = new THREE.MeshStandardMaterial({ color: 0xf2a63b, roughness: 0.35, metalness: 0.3 })
-const matTibia = new THREE.MeshStandardMaterial({ color: 0xcfd8e6, roughness: 0.3, metalness: 0.55 })
-const matFoot = new THREE.MeshStandardMaterial({ color: 0xff5d5d, roughness: 0.4, metalness: 0.2 })
+function makeCarbonTexture() {
+  const size = 256
+  const c = document.createElement('canvas')
+  c.width = c.height = size
+  const g = c.getContext('2d')
+  g.fillStyle = '#0f1217'
+  g.fillRect(0, 0, size, size)
+  const n = 8
+  const s = size / n
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const light = (i + j) % 2 === 0
+      const grad = g.createLinearGradient(i * s, j * s, (i + 1) * s, (j + 1) * s)
+      grad.addColorStop(0, light ? '#1c212b' : '#14171e')
+      grad.addColorStop(0.5, light ? '#4a5468' : '#2a313e')
+      grad.addColorStop(1, light ? '#1c212b' : '#14171e')
+      g.fillStyle = grad
+      g.fillRect(i * s, j * s, s, s)
+    }
+  }
+  const tex = new THREE.CanvasTexture(c)
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.anisotropy = 8
+  return tex
+}
 
-// Tapered link along +X, from 0 to len. rEnd is the radius at the far end.
-function link(rEnd, rStart, len, material) {
-  const geo = new THREE.CylinderGeometry(rEnd, rStart, len, 28)
-  geo.rotateZ(-Math.PI / 2)
-  geo.translate(len / 2, 0, 0)
-  const mesh = new THREE.Mesh(geo, material)
+const carbonTubeMap = makeCarbonTexture()
+carbonTubeMap.repeat.set(2, 9)
+const carbonPlateMap = makeCarbonTexture()
+carbonPlateMap.repeat.set(1 / 12, 1 / 12)
+
+const matCarbonTube = new THREE.MeshPhysicalMaterial({
+  map: carbonTubeMap,
+  roughness: 0.34,
+  metalness: 0.3,
+  clearcoat: 0.7,
+  clearcoatRoughness: 0.25,
+})
+const matCarbonPlate = new THREE.MeshPhysicalMaterial({
+  map: carbonPlateMap,
+  roughness: 0.4,
+  metalness: 0.25,
+  clearcoat: 0.5,
+  clearcoatRoughness: 0.35,
+})
+const matAlu = new THREE.MeshStandardMaterial({ color: 0x97a2b1, metalness: 1, roughness: 0.32 })
+const matAno = new THREE.MeshStandardMaterial({ color: 0x2a3038, metalness: 0.9, roughness: 0.42 })
+const matSteel = new THREE.MeshStandardMaterial({ color: 0xe2e7ee, metalness: 1, roughness: 0.18 })
+const matServo = new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.5, metalness: 0.25 })
+const matServoEnd = new THREE.MeshStandardMaterial({ color: 0x0c0e12, roughness: 0.68, metalness: 0.15 })
+const matAccent = new THREE.MeshStandardMaterial({ color: 0xd6452a, roughness: 0.45, metalness: 0.2 })
+const matRubber = new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.95, metalness: 0 })
+const matCable = new THREE.MeshStandardMaterial({ color: 0x0e0f12, roughness: 0.55, metalness: 0.1 })
+
+// ---------------------------------------------------------------
+// Geometry helpers
+// ---------------------------------------------------------------
+function shadow(mesh) {
   mesh.castShadow = true
   mesh.receiveShadow = true
   return mesh
 }
 
-// Joint disc with the axis along Y (the servo rotation axis).
-function joint(radius, width, material) {
-  const geo = new THREE.CylinderGeometry(radius, radius, width, 32)
+function roundedRectPath(w, h, r, cx = 0, cy = 0) {
+  const p = new THREE.Path()
+  const x = cx - w / 2
+  const y = cy - h / 2
+  p.moveTo(x + r, y)
+  p.lineTo(x + w - r, y)
+  p.quadraticCurveTo(x + w, y, x + w, y + r)
+  p.lineTo(x + w, y + h - r)
+  p.quadraticCurveTo(x + w, y + h, x + w - r, y + h)
+  p.lineTo(x + r, y + h)
+  p.quadraticCurveTo(x, y + h, x, y + h - r)
+  p.lineTo(x, y + r)
+  p.quadraticCurveTo(x, y, x + r, y)
+  return p
+}
+
+function roundedRectShape(w, h, r, cx = 0, cy = 0) {
+  return new THREE.Shape(roundedRectPath(w, h, r, cx, cy).getPoints(10))
+}
+
+function addHole(shape, x, y, r) {
+  const p = new THREE.Path()
+  p.absarc(x, y, r, 0, Math.PI * 2, true)
+  shape.holes.push(p)
+}
+
+function addSlot(shape, w, h, r, cx, cy) {
+  shape.holes.push(roundedRectPath(w, h, r, cx, cy))
+}
+
+function extrude(shape, depth, mat, bevel = 0.5) {
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: bevel > 0,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 22,
+  })
+  return shadow(new THREE.Mesh(geo, mat))
+}
+
+// Plate lying flat: shape in the XY plane, thickness along Z, bottom at z0.
+function plateXY(shape, thickness, mat, z0) {
+  const m = extrude(shape, thickness, mat)
+  m.position.z = z0
+  return m
+}
+
+// Plate standing up: shape x is X, shape y is Z, thickness along Y, centered at y.
+function plateXZ(shape, thickness, mat, y) {
+  const m = extrude(shape, thickness, mat)
+  m.geometry.rotateX(Math.PI / 2)
+  m.position.y = y + thickness / 2
+  return m
+}
+
+// Cylinder along +X, from 0 to len. rTip is the radius at the far end.
+function cylinderX(rTip, rRoot, len, mat, seg = 36) {
+  const geo = new THREE.CylinderGeometry(rTip, rRoot, len, seg)
+  geo.rotateZ(-Math.PI / 2)
+  geo.translate(len / 2, 0, 0)
+  return shadow(new THREE.Mesh(geo, mat))
+}
+
+// Cylinder along +Z, from z0 to z0 + h.
+function cylinderZ(r, h, mat, z0, seg = 36) {
+  const geo = new THREE.CylinderGeometry(r, r, h, seg)
   geo.rotateX(Math.PI / 2)
-  const mesh = new THREE.Mesh(geo, material)
-  mesh.castShadow = true
-  return mesh
+  const m = shadow(new THREE.Mesh(geo, mat))
+  m.position.z = z0 + h / 2
+  return m
 }
 
-function ball(radius, material) {
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 24, 16), material)
-  mesh.castShadow = true
-  return mesh
+// Cylinder along +Y, from y0 to y0 + h.
+function cylinderY(r, h, mat, y0, seg = 36) {
+  const m = shadow(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, seg), mat))
+  m.position.y = y0 + h / 2
+  return m
 }
 
+// Servo motor case: rounded body, dark end caps and a small label.
+function makeServo(dx, dy, dz) {
+  const g = new THREE.Group()
+  g.add(shadow(new THREE.Mesh(new RoundedBoxGeometry(dx, dy, dz, 3, 2), matServo)))
+  for (const s of [-1, 1]) {
+    const cap = shadow(new THREE.Mesh(new RoundedBoxGeometry(3.2, dy + 0.8, dz + 0.8, 2, 1.2), matServoEnd))
+    cap.position.x = s * (dx / 2 - 1.4)
+    g.add(cap)
+  }
+  const label = shadow(new THREE.Mesh(new THREE.BoxGeometry(dx * 0.5, 0.7, dz * 0.28), matAccent))
+  label.position.set(-dx * 0.1, -dy / 2 - 0.25, -dz * 0.12)
+  g.add(label)
+  const line = shadow(new THREE.Mesh(new THREE.BoxGeometry(dx * 0.44, 0.75, 1.6), matAlu))
+  line.position.set(-dx * 0.1, -dy / 2 - 0.28, dz * 0.13)
+  g.add(line)
+  return g
+}
+
+// Servo horn disc whose axis is Y, from y0 to y0 + 3, with 4 screws.
+function hornY(y0, z = 0) {
+  const g = new THREE.Group()
+  g.add(cylinderY(9.5, 3, matAno, y0, 40))
+  for (let i = 0; i < 4; i++) {
+    const a = Math.PI / 4 + (i * Math.PI) / 2
+    const s = cylinderY(1.7, 1.4, matSteel, y0 + 3, 6)
+    s.position.x = Math.cos(a) * 6
+    s.position.z = z + Math.sin(a) * 6
+    g.add(s)
+  }
+  const cap = cylinderY(3.6, 0.8, matSteel, y0 + 3)
+  cap.position.z = z
+  g.add(cap)
+  return g
+}
+
+// Servo horn disc whose axis is Z, from z0 to z0 + 3, with 4 screws.
+function hornZ(z0) {
+  const g = new THREE.Group()
+  g.add(cylinderZ(9.5, 3, matAno, z0, 40))
+  for (let i = 0; i < 4; i++) {
+    const a = Math.PI / 4 + (i * Math.PI) / 2
+    const s = cylinderZ(1.7, 1.4, matSteel, z0 + 3, 6)
+    s.position.x = Math.cos(a) * 6
+    s.position.y = Math.sin(a) * 6
+    g.add(s)
+  }
+  g.add(cylinderZ(3.6, 0.8, matSteel, z0 + 3))
+  return g
+}
+
+// Small cable that hangs in a curve between two points.
+function cable(a, b, sag) {
+  const mid = a.clone().add(b).multiplyScalar(0.5)
+  mid.z -= sag
+  mid.y += sag * 0.4
+  const curve = new THREE.CatmullRomCurve3([a, mid, b])
+  return shadow(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 1.1, 8, false), matCable))
+}
+
+function boltHead(x, y, z) {
+  const b = cylinderZ(3.4, 1.8, matAlu, 0, 6)
+  b.position.x = x
+  b.position.y = y
+  b.position.z = z
+  return b
+}
+
+function boltHeadY(x, y, z) {
+  const b = cylinderY(3.4, 1.8, matAlu, 0, 6)
+  b.position.x = x
+  b.position.y = y
+  b.position.z = z
+  return b
+}
+
+// ---------------------------------------------------------------
+// Leg model: coxa (turn) -> femur (lift) -> tibia (knee)
+// ---------------------------------------------------------------
 const leg = new THREE.Group()
+leg.position.z = LEG_LIFT
 scene.add(leg)
 
-// Body mount behind the hip
-const mount = new THREE.Mesh(new THREE.BoxGeometry(36, 38, 30), matServo)
-mount.position.set(-20, 0, 0)
-mount.castShadow = true
-mount.receiveShadow = true
-leg.add(mount)
+// ---- Body frame: carbon plate with a slot for the coxa servo ----
+{
+  const shape = roundedRectShape(68, 64, 8, -28, 0)
+  addSlot(shape, 26, 46, 5, 0, 0)
+  const bolts = [
+    [-56, -22],
+    [-56, 22],
+    [-14, -24],
+    [-14, 24],
+  ]
+  for (const [bx, by] of bolts) addHole(shape, bx, by, 2.4)
+  leg.add(plateXY(shape, 4, matCarbonPlate, -2))
+  for (const [bx, by] of bolts) leg.add(boltHead(bx, by, 2))
+}
 
-// Coxa group: turns around Z
+// ---- Coxa group: turns around Z ----
 const yawGroup = new THREE.Group()
 leg.add(yawGroup)
-const hip = joint(13, 26, matServo)
-yawGroup.add(hip)
-const hipCap = ball(6, matTibia)
-hipCap.position.y = 13.5
-yawGroup.add(hipCap)
-const hipCap2 = ball(6, matTibia)
-hipCap2.position.y = -13.5
-yawGroup.add(hipCap2)
-yawGroup.add(link(10, 10, L1, matCoxa))
 
-// Femur group: lifts around Y, placed at the end of the coxa
+// Coxa servo stands under the body plate, the output shaft points up.
+const coxaServo = makeServo(20, 40, 36)
+coxaServo.position.set(0, 0, -6)
+yawGroup.add(coxaServo)
+yawGroup.add(cylinderZ(6.5, 3, matServoEnd, 12))
+yawGroup.add(hornZ(15))
+
+// Coxa top plate (aluminium), with a window that shows the horn.
+{
+  const shape = roundedRectShape(60, 32, 6, 22, 0)
+  addSlot(shape, 22, 22, 11, 0, 0)
+  addHole(shape, 42, -6, 2)
+  addHole(shape, 42, 6, 2)
+  yawGroup.add(plateXY(shape, 4, matAlu, 18))
+}
+
+// Coxa side plates (aluminium) that hold the femur servo.
+{
+  const shape = roundedRectShape(46, 42, 8, L1, -1)
+  addSlot(shape, 22, 22, 11, L1, 0)
+  for (const [bx, bz] of [
+    [L1 - 16, -14],
+    [L1 - 16, 13],
+    [L1 + 16, -14],
+    [L1 + 16, 13],
+  ]) {
+    addHole(shape, bx, bz, 2)
+  }
+  yawGroup.add(plateXZ(shape, 3, matAlu, -12.5))
+  yawGroup.add(plateXZ(shape, 3, matAlu, 12.5))
+  for (const s of [-1, 1]) {
+    for (const [bx, bz] of [
+      [L1 - 16, -14],
+      [L1 - 16, 13],
+      [L1 + 16, -14],
+      [L1 + 16, 13],
+    ]) {
+      const b = cylinderY(3, 1.6, matAlu, 0, 6)
+      b.position.set(bx, s * 14 + (s > 0 ? 0 : -1.6), bz)
+      yawGroup.add(b)
+    }
+  }
+}
+
+// Femur servo: belongs to the coxa, lifts the femur around Y.
+{
+  const femurServo = makeServo(40, 20, 38)
+  femurServo.position.set(L1, 0, -2)
+  yawGroup.add(femurServo)
+}
+yawGroup.add(cable(new THREE.Vector3(6, 9, -22), new THREE.Vector3(L1 - 16, 9, -12), 9))
+
+// ---- Femur group: lifts around Y ----
 const femurGroup = new THREE.Group()
 femurGroup.position.x = L1
 yawGroup.add(femurGroup)
-femurGroup.add(joint(12, 22, matServo))
-femurGroup.add(link(9, 12, L2, matFemur))
 
-// Tibia group: bends around Y, placed at the knee
+{
+  const horn = hornY(14)
+  femurGroup.add(horn)
+
+  // Proximal bracket plate, next to the horn
+  const plate = roundedRectShape(46, 16, 4, 12, 0)
+  addHole(plate, -4, 0, 2)
+  addHole(plate, 28, 0, 2)
+  femurGroup.add(plateXZ(plate, 4, matAlu, 19.5))
+  femurGroup.add(boltHeadY(-4, 23.5, 0))
+  femurGroup.add(boltHeadY(28, 23.5, 0))
+
+  // Clamp that joins the bracket to the carbon tube
+  const clamp = shadow(new THREE.Mesh(new RoundedBoxGeometry(12, 20, 18, 2, 2), matAlu))
+  clamp.position.set(26, 12, 0)
+  femurGroup.add(clamp)
+
+  // Carbon tube with aluminium collars
+  const collarStart = cylinderX(8.4, 8.4, 12, matAlu)
+  collarStart.position.x = 19
+  femurGroup.add(collarStart)
+
+  const tube = cylinderX(6.5, 6.5, L2 - 46, matCarbonTube)
+  tube.position.x = 26
+  femurGroup.add(tube)
+
+  const collarEnd = cylinderX(8.4, 8.4, 12, matAlu)
+  collarEnd.position.x = L2 - 30
+  femurGroup.add(collarEnd)
+
+  // Knee bracket plates for the tibia servo
+  const kneeShape = roundedRectShape(40, 42, 8, L2, -1)
+  addSlot(kneeShape, 22, 22, 11, L2, 0)
+  for (const [bx, bz] of [
+    [L2 - 14, -14],
+    [L2 - 14, 13],
+    [L2 + 14, -14],
+    [L2 + 14, 13],
+  ]) {
+    addHole(kneeShape, bx, bz, 2)
+  }
+  femurGroup.add(plateXZ(kneeShape, 3, matAlu, -12.5))
+  femurGroup.add(plateXZ(kneeShape, 3, matAlu, 12.5))
+  for (const s of [-1, 1]) {
+    for (const [bx, bz] of [
+      [L2 - 14, -14],
+      [L2 - 14, 13],
+      [L2 + 14, -14],
+      [L2 + 14, 13],
+    ]) {
+      const b = cylinderY(3, 1.6, matAlu, 0, 6)
+      b.position.set(bx, s * 14 + (s > 0 ? 0 : -1.6), bz)
+      femurGroup.add(b)
+    }
+  }
+
+  // Top bridge over the tibia servo
+  femurGroup.add(plateXY(roundedRectShape(36, 32, 6, L2 - 2, 0), 4, matAlu, 18))
+
+  // Tibia servo: belongs to the femur
+  const tibiaServo = makeServo(40, 20, 38)
+  tibiaServo.position.set(L2, 0, -2)
+  femurGroup.add(tibiaServo)
+}
+femurGroup.add(cable(new THREE.Vector3(8, 7, -12), new THREE.Vector3(L2 - 12, 7, -12), 16))
+
+// ---- Tibia group: bends around Y ----
 const tibiaGroup = new THREE.Group()
 tibiaGroup.position.x = L2
 femurGroup.add(tibiaGroup)
-tibiaGroup.add(joint(10, 20, matServo))
-tibiaGroup.add(link(5, 10, L3, matTibia))
-const tip = ball(6, matFoot)
-tip.position.x = L3
-tibiaGroup.add(tip)
+
+{
+  tibiaGroup.add(hornY(14))
+
+  // Proximal bracket plate and clamp
+  const plate = roundedRectShape(38, 14, 4, 12, 0)
+  addHole(plate, -3, 0, 2)
+  addHole(plate, 25, 0, 2)
+  tibiaGroup.add(plateXZ(plate, 3.5, matAlu, 19.3))
+  tibiaGroup.add(boltHeadY(-3, 22.8, 0))
+  tibiaGroup.add(boltHeadY(25, 22.8, 0))
+
+  const clamp = shadow(new THREE.Mesh(new RoundedBoxGeometry(10, 18, 15, 2, 2), matAlu))
+  clamp.position.set(23, 12, 0)
+  tibiaGroup.add(clamp)
+
+  const collarStart = cylinderX(7.4, 7.4, 12, matAlu)
+  collarStart.position.x = 17
+  tibiaGroup.add(collarStart)
+
+  // Tapered carbon tube
+  const tube = cylinderX(4.2, 6.4, L3 - 36, matCarbonTube)
+  tube.position.x = 22
+  tibiaGroup.add(tube)
+
+  // Tip collar and rubber foot
+  const collarEnd = cylinderX(5, 5.4, 12, matAlu)
+  collarEnd.position.x = L3 - 17
+  tibiaGroup.add(collarEnd)
+
+  const foot = shadow(new THREE.Mesh(new THREE.SphereGeometry(6, 28, 20), matRubber))
+  foot.position.set(L3 - 5, 0, 0)
+  foot.scale.set(1.2, 1.05, 1.05)
+  tibiaGroup.add(foot)
+}
 
 // ---------------------------------------------------------------
 // Inverse kinematics
@@ -216,7 +565,10 @@ function gaitFoot(phase, stride, lift) {
 
 // Foot path line on the ground
 const trailGeo = new THREE.BufferGeometry()
-const trail = new THREE.LineLoop(trailGeo, new THREE.LineBasicMaterial({ color: 0x4aa3ff, transparent: true, opacity: 0.8 }))
+const trail = new THREE.LineLoop(
+  trailGeo,
+  new THREE.LineBasicMaterial({ color: 0x4aa3ff, transparent: true, opacity: 0.8 }),
+)
 scene.add(trail)
 
 function rebuildTrail() {
@@ -224,7 +576,7 @@ function rebuildTrail() {
   const n = 180
   for (let i = 0; i < n; i++) {
     const p = gaitFoot(i / n, state.stride, state.lift)
-    pts.push(new THREE.Vector3(p[0], p[1], p[2] + 1))
+    pts.push(new THREE.Vector3(p[0], p[1], p[2] + LEG_LIFT + 0.8))
   }
   trailGeo.setFromPoints(pts)
 }
